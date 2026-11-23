@@ -1,0 +1,52 @@
+# memindex
+
+A static, compressed, sorted string index for Go with exact prefix counts and O(log n) offset paging.
+
+Built for paged autocomplete over millions of fixed values, where each replica keeps its own copy in memory.
+
+## Features
+
+- Exact match total and jump-to-offset for any prefix, without walking the matches.
+- Entries sorted by normalized key, then value; duplicate keys allowed.
+- Front-coded blocks of 256 entries, each zstd-compressed.
+- Parallel build: entries are split by first key byte and each part sorts on its own.
+- `LoadFile` reads a file in parallel, twice, to size its buffers exactly.
+- `MarshalBinary` / `UnmarshalBinary`; unmarshal keeps a reference to the input, so the data can be memory-mapped.
+- Pure Go; depends only on `klauspost/compress` and `golang.org/x/text`.
+
+## Usage
+
+```go
+b := memindex.Builder{Normalize: memindex.Fold, Workers: 4}
+for _, v := range values {
+	b.Add([]byte(v))
+}
+x := b.Build()
+
+page, total, err := x.Search("mül", 40, 20)
+```
+
+`Fold` lowercases, strips accents and ASCII punctuation, and transliterates like glibc `ASCII//TRANSLIT`.
+Pass any `func(dst, src []byte) []byte` as a normalizer, or nil to use values as keys.
+
+## How it works
+
+| Step | Cost |
+|---|---|
+| Binary search over the first key of each block | O(log(n/256)) block decodes skipped; head keys are stored uncompressed |
+| Decode one block, scan to the boundary | at most 256 entries |
+| Total for a prefix | two searches: first key ≥ prefix, first key past the prefix |
+| Offset | block index by position, then scan within one block |
+
+## Comparison
+
+| Library | Exact prefix count | Offset seek | Values |
+|---|---|---|---|
+| memindex | O(log n) | O(log n) | any bytes, duplicates allowed |
+| blevesearch/vellum (FST) | linear | linear | uint64 |
+| plar/go-adaptive-radix-tree | linear | linear | any, unique keys |
+| cockroachdb/pebble | linear | linear | any bytes |
+
+## License
+
+Apache-2.0

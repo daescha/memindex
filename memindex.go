@@ -1,0 +1,217 @@
+// Package memindex is a static, compressed, sorted string index with exact prefix counts and offset paging.
+package memindex
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+const blockSize = 256
+
+var (
+	encoder, _ = zstd.NewWriter(nil, zstd.WithEncoderCRC(false), zstd.WithEncoderLevel(zstd.SpeedFastest))
+	decoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
+)
+
+type Normalizer func(dst, src []byte) []byte
+
+type block struct{ off, first int }
+
+// Index holds entries sorted by key then value, front-coded in zstd blocks of 256; it is safe for concurrent reads.
+type Index struct {
+	// Normalize maps query prefixes to keys; it must match the one used to build the index.
+	Normalize Normalizer
+	data      []byte
+	blocks    []block
+	n         int
+}
+
+func (x *Index) Len() int { return x.n }
+
+func (x *Index) Size() int { return len(x.data) + len(x.blocks)*16 }
+
+func (x *Index) Prefix(prefix []byte) (lo, hi int, err error) {
+	if x.Normalize != nil {
+		prefix = x.Normalize(nil, prefix)
+	}
+	if lo, err = x.search(func(k []byte) bool { return bytes.Compare(k, prefix) >= 0 }); err != nil {
+		return 0, 0, err
+	}
+	hi, err = x.search(func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 })
+	return lo, hi, err
+}
+
+func (x *Index) Search(prefix string, offset, limit int) (values []string, total int, err error) {
+	lo, hi, err := x.Prefix([]byte(prefix))
+	if err != nil || lo == hi {
+		return nil, hi - lo, err
+	}
+	start := lo + min(max(offset, 0), hi-lo)
+	c := x.Cursor(start)
+	for i := start; i < min(start+max(limit, 0), hi) && c.Next(); i++ {
+		values = append(values, c.Value())
+	}
+	return values, hi - lo, c.Err()
+}
+
+func (x *Index) Cursor(i int) *Cursor {
+	c := &Cursor{x: x, b: -1}
+	if i <= 0 || i >= x.n || len(x.blocks) == 0 {
+		c.skip = max(i, 0)
+		return c
+	}
+	c.b = sort.Search(len(x.blocks), func(b int) bool { return x.blocks[b].first > i }) - 1
+	if c.data, c.err = x.block(c.b, nil); c.err == nil {
+		c.left = x.blockLen(c.b)
+		for range i - x.blocks[c.b].first {
+			c.Next()
+		}
+	}
+	return c
+}
+
+func (x *Index) blockLen(b int) int {
+	if b+1 < len(x.blocks) {
+		return x.blocks[b+1].first - x.blocks[b].first
+	}
+	return x.n - x.blocks[b].first
+}
+
+func (x *Index) headKey(b int) []byte {
+	off := x.blocks[b].off
+	l, n := binary.Uvarint(x.data[off:])
+	return x.data[off+n : off+n+int(l)]
+}
+
+func (x *Index) block(b int, dst []byte) ([]byte, error) {
+	off := x.blocks[b].off
+	l, n := binary.Uvarint(x.data[off:])
+	off += n + int(l)
+	l, n = binary.Uvarint(x.data[off:])
+	out, err := decoder.DecodeAll(x.data[off+n:off+n+int(l)], dst[:0])
+	if err != nil {
+		return nil, fmt.Errorf("memindex block %d: %w", b, err)
+	}
+	return out, nil
+}
+
+// search returns the first position whose key satisfies pred, which must hold for every later key too.
+func (x *Index) search(pred func([]byte) bool) (int, error) {
+	b := sort.Search(len(x.blocks), func(i int) bool { return pred(x.headKey(i)) })
+	if b == 0 {
+		return 0, nil
+	}
+	c := x.Cursor(x.blocks[b-1].first)
+	i := x.blocks[b-1].first
+	for end := i + x.blockLen(b-1); i < end && c.Next(); i++ {
+		if pred(c.key) {
+			break
+		}
+	}
+	return i, c.Err()
+}
+
+type Cursor struct {
+	x         *Index
+	b, left   int
+	skip      int
+	data      []byte
+	off, voff int
+	vtag      uint64
+	key       []byte
+	err       error
+}
+
+func (c *Cursor) Next() bool {
+	for c.skip > 0 {
+		c.skip--
+		if !c.Next() {
+			return false
+		}
+	}
+	if c.err != nil {
+		return false
+	}
+	if c.left == 0 {
+		if c.b+1 >= len(c.x.blocks) {
+			return false
+		}
+		c.b++
+		if c.data, c.err = c.x.block(c.b, c.data); c.err != nil {
+			return false
+		}
+		c.off, c.left = 0, c.x.blockLen(c.b)
+	}
+	c.left--
+	shared, n := binary.Uvarint(c.data[c.off:])
+	c.off += n
+	l, n := binary.Uvarint(c.data[c.off:])
+	c.off += n
+	c.key = append(c.key[:shared], c.data[c.off:c.off+int(l)]...)
+	c.off += int(l)
+	c.vtag, n = binary.Uvarint(c.data[c.off:])
+	c.off += n
+	if c.vtag >= 2 {
+		c.voff = c.off
+		c.off += int(c.vtag - 2)
+	}
+	return true
+}
+
+func (c *Cursor) Key() []byte { return c.key }
+
+func (c *Cursor) Value() string {
+	switch c.vtag {
+	case 0:
+		return string(c.key)
+	case 1:
+		return string(rune(c.key[0]-'a'+'A')) + string(c.key[1:])
+	}
+	return string(c.data[c.voff : c.voff+int(c.vtag-2)])
+}
+
+func (c *Cursor) Err() error { return c.err }
+
+var magic = []byte("MIDX1")
+
+func (x *Index) MarshalBinary() ([]byte, error) {
+	out := append([]byte(nil), magic...)
+	out = binary.AppendUvarint(out, uint64(x.n))
+	out = binary.AppendUvarint(out, uint64(len(x.blocks)))
+	for _, b := range x.blocks {
+		out = binary.AppendUvarint(binary.AppendUvarint(out, uint64(b.off)), uint64(b.first))
+	}
+	return append(out, x.data...), nil
+}
+
+// UnmarshalBinary decodes an index and keeps a reference to data, so data may be memory-mapped.
+func (x *Index) UnmarshalBinary(data []byte) error {
+	if !bytes.HasPrefix(data, magic) {
+		return errors.New("memindex: bad magic")
+	}
+	data = data[len(magic):]
+	next := func() int {
+		v, n := binary.Uvarint(data)
+		if n <= 0 {
+			data = nil
+			return 0
+		}
+		data = data[n:]
+		return int(v)
+	}
+	x.n = next()
+	x.blocks = make([]block, min(next(), len(data)))
+	for i := range x.blocks {
+		x.blocks[i] = block{next(), next()}
+	}
+	if data == nil {
+		return errors.New("memindex: truncated header")
+	}
+	x.data = data
+	return nil
+}
