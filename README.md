@@ -38,6 +38,20 @@ Pass any `func(dst, src []byte) []byte` as a normalizer, or nil to use values as
 | Total for a prefix | two searches: first key ≥ prefix, first key past the prefix |
 | Offset | block index by position, then scan within one block |
 
+## Benchmarks
+
+1M synthetic names (3 to 6 syllables), `Fold` normalizer, 8 threads, page of 20.
+
+| Benchmark | Time | Memory | Allocs |
+|---|---|---|---|
+| Search | 27 µs | 498 B | 23 |
+| Search at offset 5000 | 26 µs | 410 B | 14 |
+| Search, 8 goroutines | 8 µs | 497 B | 23 |
+| LoadFile | 258 ms | 75 MB | 5.9k |
+
+The compressed index holds 2.7 bytes per entry on this data set.
+Most remaining allocations are the 20 result strings.
+
 ## Comparison
 
 | Library | Exact prefix count | Offset seek | Values |

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -52,21 +53,34 @@ func (x *Index) Search(prefix string, offset, limit int) (values []string, total
 		return nil, hi - lo, err
 	}
 	start := lo + min(max(offset, 0), hi-lo)
-	c := x.Cursor(start)
-	for i := start; i < min(start+max(limit, 0), hi) && c.Next(); i++ {
+	end := min(start+max(limit, 0), hi)
+	values = make([]string, 0, end-start)
+	c := x.pooled(start)
+	defer cursors.Put(c)
+	for i := start; i < end && c.Next(); i++ {
 		values = append(values, c.Value())
 	}
 	return values, hi - lo, c.Err()
 }
 
-func (x *Index) Cursor(i int) *Cursor {
-	c := &Cursor{x: x, b: -1}
+var cursors = sync.Pool{New: func() any { return new(Cursor) }}
+
+func (x *Index) pooled(i int) *Cursor {
+	c := cursors.Get().(*Cursor)
+	*c = Cursor{data: c.data[:0], key: c.key[:0]}
+	return x.seek(c, i)
+}
+
+func (x *Index) Cursor(i int) *Cursor { return x.seek(new(Cursor), i) }
+
+func (x *Index) seek(c *Cursor, i int) *Cursor {
+	c.x, c.b = x, -1
 	if i <= 0 || i >= x.n || len(x.blocks) == 0 {
 		c.skip = max(i, 0)
 		return c
 	}
 	c.b = sort.Search(len(x.blocks), func(b int) bool { return x.blocks[b].first > i }) - 1
-	if c.data, c.err = x.block(c.b, nil); c.err == nil {
+	if c.data, c.err = x.block(c.b, c.data); c.err == nil {
 		c.left = x.blockLen(c.b)
 		for range i - x.blocks[c.b].first {
 			c.Next()
@@ -106,7 +120,8 @@ func (x *Index) search(pred func([]byte) bool) (int, error) {
 	if b == 0 {
 		return 0, nil
 	}
-	c := x.Cursor(x.blocks[b-1].first)
+	c := x.pooled(x.blocks[b-1].first)
+	defer cursors.Put(c)
 	i := x.blocks[b-1].first
 	for end := i + x.blockLen(b-1); i < end && c.Next(); i++ {
 		if pred(c.key) {

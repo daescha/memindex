@@ -169,7 +169,7 @@ var benchIndex = sync.OnceValue(func() *Index {
 	b := Builder{Normalize: Fold, Workers: 8}
 	for range 1_000_000 {
 		var sb strings.Builder
-		for range 2 + r.IntN(3) {
+		for range 3 + r.IntN(4) {
 			sb.WriteString(syll[r.IntN(len(syll))])
 		}
 		b.Add([]byte(strings.ToUpper(sb.String()[:1]) + sb.String()[1:]))
