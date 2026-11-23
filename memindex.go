@@ -37,25 +37,44 @@ func (x *Index) Len() int { return x.n }
 func (x *Index) Size() int { return len(x.data) + len(x.blocks)*16 }
 
 func (x *Index) Prefix(prefix []byte) (lo, hi int, err error) {
-	if x.Normalize != nil {
-		prefix = x.Normalize(nil, prefix)
-	}
-	if lo, err = x.search(func(k []byte) bool { return bytes.Compare(k, prefix) >= 0 }); err != nil {
-		return 0, 0, err
-	}
-	hi, err = x.search(func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 })
+	lo, hi, c, err := x.prefix(prefix)
+	release(c)
 	return lo, hi, err
 }
 
+func (x *Index) prefix(prefix []byte) (lo, hi int, c *Cursor, err error) {
+	if x.Normalize != nil {
+		prefix = x.Normalize(nil, prefix)
+	}
+	if lo, c, err = x.search(func(k []byte) bool { return bytes.Compare(k, prefix) >= 0 }); err != nil {
+		return 0, 0, nil, err
+	}
+	hi, h, err := x.search(func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 })
+	release(h)
+	return lo, hi, c, err
+}
+
+func release(c *Cursor) {
+	if c != nil {
+		cursors.Put(c)
+	}
+}
+
 func (x *Index) Search(prefix string, offset, limit int) (values []string, total int, err error) {
-	lo, hi, err := x.Prefix([]byte(prefix))
+	lo, hi, c, err := x.prefix([]byte(prefix))
 	if err != nil || lo == hi {
+		release(c)
 		return nil, hi - lo, err
 	}
 	start := lo + min(max(offset, 0), hi-lo)
 	end := min(start+max(limit, 0), hi)
 	values = make([]string, 0, end-start)
-	c := x.pooled(start)
+	if c != nil && start-lo <= c.left {
+		c.skip = start - lo
+	} else {
+		release(c)
+		c = x.pooled(start)
+	}
 	defer cursors.Put(c)
 	for i := start; i < end && c.Next(); i++ {
 		values = append(values, c.Value())
@@ -115,26 +134,30 @@ func (x *Index) block(b int, dst []byte) ([]byte, error) {
 }
 
 // search returns the first position whose key satisfies pred, which must hold for every later key too.
-func (x *Index) search(pred func([]byte) bool) (int, error) {
+// search also returns a pooled cursor whose next entry is the found one, or nil when it ends on a block boundary.
+func (x *Index) search(pred func([]byte) bool) (int, *Cursor, error) {
 	b := sort.Search(len(x.blocks), func(i int) bool { return pred(x.headKey(i)) })
 	if b == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	c := x.pooled(x.blocks[b-1].first)
-	defer cursors.Put(c)
 	i := x.blocks[b-1].first
 	for end := i + x.blockLen(b-1); i < end && c.Next(); i++ {
 		if pred(c.key) {
-			break
+			c.held = true
+			return i, c, nil
 		}
 	}
-	return i, c.Err()
+	err := c.Err()
+	cursors.Put(c)
+	return i, nil, err
 }
 
 type Cursor struct {
 	x         *Index
 	b, left   int
 	skip      int
+	held      bool
 	data      []byte
 	off, voff int
 	vtag      uint64
@@ -143,6 +166,13 @@ type Cursor struct {
 }
 
 func (c *Cursor) Next() bool {
+	if c.held {
+		c.held = false
+		if c.skip == 0 {
+			return true
+		}
+		c.skip--
+	}
 	for c.skip > 0 {
 		c.skip--
 		if !c.Next() {

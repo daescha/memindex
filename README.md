@@ -44,7 +44,7 @@ Pass any `func(dst, src []byte) []byte` as a normalizer, or nil to use values as
 
 | Benchmark | Time | Memory | Allocs |
 |---|---|---|---|
-| Search | 27 µs | 498 B | 23 |
+| Search | 22 µs | 498 B | 23 |
 | Search at offset 5000 | 26 µs | 410 B | 14 |
 | Search, 8 goroutines | 8 µs | 497 B | 23 |
 | LoadFile | 258 ms | 75 MB | 5.9k |
@@ -67,7 +67,7 @@ Measured against vellum v1.2.1 on the same 1M names (`bench/`), with vellum stor
 |---|---|---|
 | Memory per entry | 2.7 B | 13.2 B |
 | Build | 0.53 s | 2.6 s |
-| Search, offset 0 | 27 µs | 22 µs |
+| Search, offset 0 | 22 µs | 19 µs |
 | Search, offset 5000 | 28 µs | 2.8 ms |
 | Allocations per search | 23 | 169 |
 
