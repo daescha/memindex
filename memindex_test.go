@@ -1,6 +1,7 @@
 package memindex
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"math/rand/v2"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -134,30 +136,91 @@ func TestCorruptBlockReturnsError(t *testing.T) {
 func TestLoadFileMatchesBuilder(t *testing.T) {
 	values := words(rand.New(rand.NewPCG(5, 6)), 4000)
 	path := filepath.Join(t.TempDir(), "in.txt")
-	if err := os.WriteFile(path, []byte("\n  "+strings.Join(values, "\n")+"\n\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("\n  "+strings.Join(values, "\n")+"\nhas space\n\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	x, err := LoadFile(path, Fold, 2)
+	var mu sync.Mutex
+	last := map[int]int64{}
+	x, skipped, err := LoadFile(path, LoadOptions{
+		Normalize: Fold, Workers: 2,
+		Keep: func(l []byte) bool { return !bytes.ContainsAny(l, " \t") },
+		Progress: func(pass int, read, size int64) {
+			mu.Lock()
+			defer mu.Unlock()
+			last[pass] = max(last[pass], read)
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if x.Len() != len(values) {
-		t.Fatalf("Len = %d, want %d", x.Len(), len(values))
+	if x.Len() != len(values) || skipped != 1 {
+		t.Fatalf("Len = %d, skipped = %d; want %d, 1", x.Len(), skipped, len(values))
+	}
+	info, _ := os.Stat(path)
+	if last[1] < info.Size() || last[2] < info.Size() {
+		t.Fatalf("progress = %v, want both passes to reach %d", last, info.Size())
 	}
 	check(t, x, values, "a", 7, 30)
 }
 
-func BenchmarkSearch(b *testing.B) {
+var benchIndex = sync.OnceValue(func() *Index {
 	r := rand.New(rand.NewPCG(7, 8))
-	var bl Builder
+	syll := []string{"an", "ber", "chen", "de", "el", "fi", "gar", "hof", "in", "jo", "ka", "ler", "man", "ner", "or", "sch", "ter", "u", "wal", "zi"}
+	b := Builder{Normalize: Fold, Workers: 8}
 	for range 1_000_000 {
-		bl.Add(fmt.Appendf(nil, "%x", r.Uint64()))
+		var sb strings.Builder
+		for range 2 + r.IntN(3) {
+			sb.WriteString(syll[r.IntN(len(syll))])
+		}
+		b.Add([]byte(strings.ToUpper(sb.String()[:1]) + sb.String()[1:]))
 	}
-	x := bl.Build()
-	b.ReportMetric(float64(x.Size())/float64(x.Len()), "bytes/entry")
-	b.ResetTimer()
+	return b.Build()
+})
+
+var benchPrefixes = []string{"a", "be", "sch", "mann", "kaler", "zi", "o", "terhof", "deel", "wal"}
+
+func BenchmarkSearch(b *testing.B) {
+	x := benchIndex()
 	for i := 0; b.Loop(); i++ {
-		if _, _, err := x.Search(fmt.Sprintf("%x", i%4096), 0, 20); err != nil {
+		if _, _, err := x.Search(benchPrefixes[i%len(benchPrefixes)], 0, 20); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(x.Size())/float64(x.Len()), "bytes/entry")
+}
+
+func BenchmarkSearchDeepOffset(b *testing.B) {
+	x := benchIndex()
+	for i := 0; b.Loop(); i++ {
+		if _, _, err := x.Search(benchPrefixes[i%len(benchPrefixes)], 5000, 20); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkSearchParallel(b *testing.B) {
+	x := benchIndex()
+	b.RunParallel(func(pb *testing.PB) {
+		for i := 0; pb.Next(); i++ {
+			if _, _, err := x.Search(benchPrefixes[i%len(benchPrefixes)], 0, 20); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+}
+
+func BenchmarkLoadFile(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "in.txt")
+	f, _ := os.Create(path)
+	w := bufio.NewWriter(f)
+	for c := benchIndex().Cursor(0); c.Next(); {
+		fmt.Fprintln(w, c.Value())
+	}
+	w.Flush()
+	f.Close()
+	for b.Loop() {
+		if _, _, err := LoadFile(path, LoadOptions{Normalize: Fold, Workers: 8}); err != nil {
 			b.Fatal(err)
 		}
 	}

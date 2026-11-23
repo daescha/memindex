@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 type Builder struct {
@@ -37,22 +38,41 @@ func (b *Builder) Build() *Index {
 	return x
 }
 
+type LoadOptions struct {
+	Normalize Normalizer
+	Workers   int
+	Keep      func(line []byte) bool
+	// Progress receives the pass (1 or 2), the bytes read in that pass and the file size, about every 4 MiB.
+	Progress func(pass int, read, size int64)
+}
+
 // LoadFile builds an index from a file of one value per line, reading it in parallel twice to size the buffers exactly.
-func LoadFile(path string, normalize Normalizer, workers int) (*Index, error) {
+func LoadFile(path string, o LoadOptions) (x *Index, skipped int, err error) {
 	type scan struct {
 		pos, lines [256]int
+		skipped    int
 		key, rec   []byte
 	}
 	scans := make([]scan, runtime.GOMAXPROCS(0))
-	err := readLines(path, len(scans), func(w int, text []byte) {
+	keep := func(w int, text []byte) bool {
+		if o.Keep == nil || o.Keep(text) {
+			return true
+		}
+		scans[w].skipped++
+		return false
+	}
+	err = readLines(path, len(scans), progress(o.Progress, 1), func(w int, text []byte) {
+		if !keep(w, text) {
+			return
+		}
 		s := &scans[w]
-		s.key = normalize(s.key[:0], text)
+		s.key = normalize(o.Normalize, s.key[:0], text)
 		b := bucket(s.key)
 		s.rec = appendRecord(s.rec[:0], s.key, text)
 		s.pos[b], s.lines[b] = s.pos[b]+len(s.rec), s.lines[b]+1
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var arenas [256][]byte
 	var lines [256]int
@@ -64,16 +84,29 @@ func LoadFile(path string, normalize Normalizer, workers int) (*Index, error) {
 		}
 		arenas[b] = make([]byte, size)
 	}
-	err = readLines(path, len(scans), func(w int, text []byte) {
+	for w := range scans {
+		skipped, scans[w].skipped = skipped+scans[w].skipped, 0
+	}
+	err = readLines(path, len(scans), progress(o.Progress, 2), func(w int, text []byte) {
+		if o.Keep != nil && !o.Keep(text) {
+			return
+		}
 		s := &scans[w]
-		s.key = normalize(s.key[:0], text)
+		s.key = normalize(o.Normalize, s.key[:0], text)
 		b := bucket(s.key)
 		s.pos[b] += len(appendRecord(arenas[b][s.pos[b]:s.pos[b]], s.key, text))
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return build(&arenas, lines, workers, normalize), nil
+	return build(&arenas, lines, o.Workers, o.Normalize), skipped, nil
+}
+
+func progress(f func(pass int, read, size int64), pass int) func(read, size int64) {
+	if f == nil {
+		return nil
+	}
+	return func(read, size int64) { f(pass, read, size) }
 }
 
 func normalize(n Normalizer, dst, src []byte) []byte {
@@ -211,7 +244,7 @@ func (w *writer) flush() {
 }
 
 // readLines splits the file at line boundaries into up to workers parts and yields each trimmed non-empty line.
-func readLines(path string, workers int, yield func(worker int, line []byte)) error {
+func readLines(path string, workers int, report func(read, size int64), yield func(worker int, line []byte)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -234,14 +267,23 @@ func readLines(path string, workers int, yield func(worker int, line []byte)) er
 	}
 	bounds = append(bounds, size)
 	errs := make([]error, workers)
+	var read atomic.Int64
 	var wg sync.WaitGroup
 	for w := range workers {
 		wg.Go(func() {
 			s := bufio.NewScanner(io.NewSectionReader(f, bounds[w], bounds[w+1]-bounds[w]))
+			var pending int64
 			for s.Scan() {
 				if line := bytes.TrimSpace(s.Bytes()); len(line) > 0 {
 					yield(w, line)
 				}
+				if pending += int64(len(s.Bytes())) + 1; pending >= 4<<20 && report != nil {
+					report(read.Add(pending), size)
+					pending = 0
+				}
+			}
+			if report != nil {
+				report(read.Add(pending), size)
 			}
 			errs[w] = s.Err()
 		})
