@@ -141,6 +141,29 @@ func BenchmarkBuild(b *testing.B) {
 	})
 }
 
+var narrow = sync.OnceValue(func() []string {
+	out := make([]string, 0, 64)
+	for i := 0; len(out) < cap(out); i += 15_013 {
+		out = append(out, names()[i][:min(9, len(names()[i]))])
+	}
+	return out
+})
+
+func BenchmarkSearchNarrow(b *testing.B) {
+	b.Run("impl=memindex", func(b *testing.B) {
+		x, p := mi(), narrow()
+		for i := 0; b.Loop(); i++ {
+			x.Search(p[i%len(p)], 0, 20)
+		}
+	})
+	b.Run("impl=vellum", func(b *testing.B) {
+		x, p := vl(), narrow()
+		for i := 0; b.Loop(); i++ {
+			x.search(p[i%len(p)], 0, 20)
+		}
+	})
+}
+
 func BenchmarkSearch(b *testing.B) {
 	for _, off := range []int{0, 5000} {
 		b.Run("impl=memindex/offset="+map[int]string{0: "0", 5000: "5000"}[off], func(b *testing.B) {

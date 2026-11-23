@@ -49,9 +49,25 @@ func (x *Index) prefix(prefix []byte) (lo, hi int, c *Cursor, err error) {
 	if lo, c, err = x.search(func(k []byte) bool { return bytes.Compare(k, prefix) >= 0 }); err != nil {
 		return 0, 0, nil, err
 	}
-	hi, h, err := x.search(func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 })
+	past := func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 }
+	if c != nil && sort.Search(len(x.blocks), func(i int) bool { return past(x.headKey(i)) })-1 == c.b {
+		return lo, x.scanHeld(*c, lo, past), c, nil
+	}
+	hi, h, err := x.search(past)
 	release(h)
 	return lo, hi, c, err
+}
+
+// scanHeld walks a copy of a held cursor to the first key matching pred; it stops at the block end, as data is shared.
+func (x *Index) scanHeld(h Cursor, i int, pred func([]byte) bool) int {
+	var buf [64]byte
+	h.key = append(buf[:0], h.key...)
+	for ; h.held || h.left > 0; i++ {
+		if h.Next(); pred(h.key) {
+			return i
+		}
+	}
+	return i
 }
 
 func release(c *Cursor) {
