@@ -64,7 +64,7 @@ func words(r *rand.Rand, n int) []string {
 func TestSearchMatchesLinearScan(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	values := words(r, 5000)
-	b := Builder{Normalize: Fold, Workers: 4}
+	b := Builder{Options: Options{Normalize: Fold, Workers: 4}}
 	for _, v := range values {
 		b.Add([]byte(v))
 	}
@@ -79,12 +79,41 @@ func TestSearchMatchesLinearScan(t *testing.T) {
 	}
 }
 
+func TestOptions(t *testing.T) {
+	values := words(rand.New(rand.NewPCG(9, 10)), 3000)
+	for _, o := range []Options{
+		{BlockSize: 1}, {BlockSize: 7, LastKeys: true}, {Compression: None}, {Compression: None, LastKeys: true, BlockSize: 64},
+		{Compression: ZstdDefault}, {Compression: ZstdBetter, LastKeys: true}, {Compression: ZstdBest, BlockSize: 1024},
+	} {
+		t.Run(fmt.Sprintf("%+v", o), func(t *testing.T) {
+			o.Normalize = Fold
+			b := Builder{Options: o}
+			for _, v := range values {
+				b.Add([]byte(v))
+			}
+			data, err := b.Build().MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := &Index{Normalize: Fold}
+			if err := x.UnmarshalBinary(data); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{"", "a", "ab", "ss", "o", "zzz", "b-"} {
+				for _, off := range []int{0, 1, 63, 64, 1500} {
+					check(t, x, values, p, off, 20)
+				}
+			}
+		})
+	}
+}
+
 func FuzzSearch(f *testing.F) {
 	f.Add(uint64(1), "a", 0, 20)
 	f.Fuzz(func(t *testing.T, seed uint64, prefix string, offset, limit int) {
 		r := rand.New(rand.NewPCG(seed, seed))
 		values := words(r, 1+r.IntN(2000))
-		b := Builder{Normalize: Fold}
+		b := Builder{Options: Options{Normalize: Fold, BlockSize: 1 + r.IntN(300), LastKeys: r.IntN(2) == 0, Compression: Compression(r.IntN(2) * int(None))}}
 		for _, v := range values {
 			b.Add([]byte(v))
 		}
@@ -103,7 +132,7 @@ func TestNilNormalizerKeepsKeys(t *testing.T) {
 
 func TestMarshalRoundTrip(t *testing.T) {
 	values := words(rand.New(rand.NewPCG(3, 4)), 3000)
-	b := Builder{Normalize: Fold}
+	b := Builder{Options: Options{Normalize: Fold}}
 	for _, v := range values {
 		b.Add([]byte(v))
 	}
@@ -142,8 +171,8 @@ func TestLoadFileMatchesBuilder(t *testing.T) {
 	var mu sync.Mutex
 	last := map[int]int64{}
 	x, skipped, err := LoadFile(path, LoadOptions{
-		Normalize: Fold, Workers: 2,
-		Keep: func(l []byte) bool { return !bytes.ContainsAny(l, " \t") },
+		Options: Options{Normalize: Fold, Workers: 2},
+		Keep:    func(l []byte) bool { return !bytes.ContainsAny(l, " \t") },
 		Progress: func(pass int, read, size int64) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -166,7 +195,7 @@ func TestLoadFileMatchesBuilder(t *testing.T) {
 var benchIndex = sync.OnceValue(func() *Index {
 	r := rand.New(rand.NewPCG(7, 8))
 	syll := []string{"an", "ber", "chen", "de", "el", "fi", "gar", "hof", "in", "jo", "ka", "ler", "man", "ner", "or", "sch", "ter", "u", "wal", "zi"}
-	b := Builder{Normalize: Fold, Workers: 8}
+	b := Builder{Options: Options{Normalize: Fold, Workers: 8}}
 	for range 1_000_000 {
 		var sb strings.Builder
 		for range 3 + r.IntN(4) {
@@ -220,7 +249,7 @@ func BenchmarkLoadFile(b *testing.B) {
 	w.Flush()
 	f.Close()
 	for b.Loop() {
-		if _, _, err := LoadFile(path, LoadOptions{Normalize: Fold, Workers: 8}); err != nil {
+		if _, _, err := LoadFile(path, LoadOptions{Options: Options{Normalize: Fold, Workers: 8}}); err != nil {
 			b.Fatal(err)
 		}
 	}

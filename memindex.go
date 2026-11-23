@@ -12,24 +12,37 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-const blockSize = 256
+const DefaultBlockSize = 256
 
-var (
-	encoder, _ = zstd.NewWriter(nil, zstd.WithEncoderCRC(false), zstd.WithEncoderLevel(zstd.SpeedFastest))
-	decoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
+type Compression int
+
+const (
+	ZstdFastest Compression = iota
+	ZstdDefault
+	ZstdBetter
+	ZstdBest
+	None
 )
+
+const (
+	flagRaw = 1 << iota
+	flagLastKeys
+)
+
+var decoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
 
 type Normalizer func(dst, src []byte) []byte
 
 type block struct{ off, first int }
 
-// Index holds entries sorted by key then value, front-coded in zstd blocks of 256; it is safe for concurrent reads.
+// Index holds entries sorted by key then value in front-coded, optionally zstd-compressed blocks; safe for concurrent reads.
 type Index struct {
 	// Normalize maps query prefixes to keys; it must match the one used to build the index.
 	Normalize Normalizer
 	data      []byte
 	blocks    []block
 	n         int
+	flags     uint64
 }
 
 func (x *Index) Len() int { return x.n }
@@ -50,10 +63,14 @@ func (x *Index) prefix(prefix []byte) (lo, hi int, c *Cursor, err error) {
 		return 0, 0, nil, err
 	}
 	past := func(k []byte) bool { return !bytes.HasPrefix(k, prefix) && bytes.Compare(k, prefix) > 0 }
-	if c != nil && sort.Search(len(x.blocks), func(i int) bool { return past(x.headKey(i)) })-1 == c.b {
+	b := x.headBlock(past)
+	switch {
+	case c != nil && b-1 == c.b:
 		return lo, x.scanHeld(*c, lo, past), c, nil
+	case b > 0 && x.flags&flagLastKeys != 0 && !past(x.lastKey(b-1)):
+		return lo, x.blocks[b-1].first + x.blockLen(b-1), c, nil
 	}
-	hi, h, err := x.search(past)
+	hi, h, err := x.searchBlock(b, past)
 	release(h)
 	return lo, hi, c, err
 }
@@ -102,7 +119,11 @@ var cursors = sync.Pool{New: func() any { return new(Cursor) }}
 
 func (x *Index) pooled(i int) *Cursor {
 	c := cursors.Get().(*Cursor)
-	*c = Cursor{data: c.data[:0], key: c.key[:0]}
+	data := c.data[:0]
+	if c.borrowed {
+		data = nil
+	}
+	*c = Cursor{data: data, key: c.key[:0]}
 	return x.seek(c, i)
 }
 
@@ -116,6 +137,7 @@ func (x *Index) seek(c *Cursor, i int) *Cursor {
 	}
 	c.b = sort.Search(len(x.blocks), func(b int) bool { return x.blocks[b].first > i }) - 1
 	if c.data, c.err = x.block(c.b, c.data); c.err == nil {
+		c.borrowed = x.flags&flagRaw != 0
 		c.left = x.blockLen(c.b)
 		for range i - x.blocks[c.b].first {
 			c.Next()
@@ -137,11 +159,26 @@ func (x *Index) headKey(b int) []byte {
 	return x.data[off+n : off+n+int(l)]
 }
 
-func (x *Index) block(b int, dst []byte) ([]byte, error) {
+func (x *Index) lastKey(b int) []byte {
 	off := x.blocks[b].off
 	l, n := binary.Uvarint(x.data[off:])
 	off += n + int(l)
 	l, n = binary.Uvarint(x.data[off:])
+	return x.data[off+n : off+n+int(l)]
+}
+
+func (x *Index) block(b int, dst []byte) ([]byte, error) {
+	off := x.blocks[b].off
+	l, n := binary.Uvarint(x.data[off:])
+	off += n + int(l)
+	if x.flags&flagLastKeys != 0 {
+		l, n = binary.Uvarint(x.data[off:])
+		off += n + int(l)
+	}
+	l, n = binary.Uvarint(x.data[off:])
+	if x.flags&flagRaw != 0 {
+		return x.data[off+n : off+n+int(l)], nil
+	}
 	out, err := decoder.DecodeAll(x.data[off+n:off+n+int(l)], dst[:0])
 	if err != nil {
 		return nil, fmt.Errorf("memindex block %d: %w", b, err)
@@ -152,7 +189,14 @@ func (x *Index) block(b int, dst []byte) ([]byte, error) {
 // search returns the first position whose key satisfies pred, which must hold for every later key too.
 // search also returns a pooled cursor whose next entry is the found one, or nil when it ends on a block boundary.
 func (x *Index) search(pred func([]byte) bool) (int, *Cursor, error) {
-	b := sort.Search(len(x.blocks), func(i int) bool { return pred(x.headKey(i)) })
+	return x.searchBlock(x.headBlock(pred), pred)
+}
+
+func (x *Index) headBlock(pred func([]byte) bool) int {
+	return sort.Search(len(x.blocks), func(i int) bool { return pred(x.headKey(i)) })
+}
+
+func (x *Index) searchBlock(b int, pred func([]byte) bool) (int, *Cursor, error) {
 	if b == 0 {
 		return 0, nil, nil
 	}
@@ -174,6 +218,7 @@ type Cursor struct {
 	b, left   int
 	skip      int
 	held      bool
+	borrowed  bool
 	data      []byte
 	off, voff int
 	vtag      uint64
@@ -206,6 +251,7 @@ func (c *Cursor) Next() bool {
 		if c.data, c.err = c.x.block(c.b, c.data); c.err != nil {
 			return false
 		}
+		c.borrowed = c.x.flags&flagRaw != 0
 		c.off, c.left = 0, c.x.blockLen(c.b)
 	}
 	c.left--
@@ -238,10 +284,11 @@ func (c *Cursor) Value() string {
 
 func (c *Cursor) Err() error { return c.err }
 
-var magic = []byte("MIDX1")
+var magic = []byte("MIDX2")
 
 func (x *Index) MarshalBinary() ([]byte, error) {
 	out := append([]byte(nil), magic...)
+	out = binary.AppendUvarint(out, x.flags)
 	out = binary.AppendUvarint(out, uint64(x.n))
 	out = binary.AppendUvarint(out, uint64(len(x.blocks)))
 	for _, b := range x.blocks {
@@ -265,6 +312,7 @@ func (x *Index) UnmarshalBinary(data []byte) error {
 		data = data[n:]
 		return int(v)
 	}
+	x.flags = uint64(next())
 	x.n = next()
 	x.blocks = make([]block, min(next(), len(data)))
 	for i := range x.blocks {

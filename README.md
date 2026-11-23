@@ -38,6 +38,25 @@ Pass any `func(dst, src []byte) []byte` as a normalizer, or nil to use values as
 | Total for a prefix | two searches: first key ≥ prefix, first key past the prefix |
 | Offset | block index by position, then scan within one block |
 
+## Options
+
+| Option | Default | Effect |
+|---|---|---|
+| `BlockSize` | 256 | smaller blocks decode faster and compress worse |
+| `Compression` | `ZstdFastest` | `ZstdDefault` to `ZstdBest` shrink the index; `None` reads blocks in place with no decode |
+| `LastKeys` | false | stores each block's last key so a range end on a block boundary needs no decode |
+
+Search time and memory on 1M names (`bench/options_test.go`):
+
+| Options | Bytes/entry | Broad prefix | Narrow prefix | Offset 5000 |
+|---|---|---|---|---|
+| defaults | 2.74 | 21 µs | 13 µs | 27 µs |
+| `LastKeys` | 2.78 | 18 µs | 14 µs | 22 µs |
+| `BlockSize: 64, LastKeys` | 4.13 | 9 µs | 9 µs | 10 µs |
+| `BlockSize: 64, Compression: None` | 5.82 | 5 µs | 4 µs | 5 µs |
+| `Compression: ZstdBest` | 2.50 | 27 µs | 16 µs | 31 µs |
+| vellum v1.2.1 | 13.24 | 16 µs | 22 µs | 2.8 ms |
+
 ## Benchmarks
 
 1M synthetic names (3 to 6 syllables), `Fold` normalizer, 8 threads, page of 20.

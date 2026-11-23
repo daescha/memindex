@@ -31,7 +31,7 @@ var names = sync.OnceValue(func() []string {
 var prefixes = []string{"a", "be", "sch", "mann", "kaler", "zi", "o", "terhof", "deel", "wal"}
 
 func buildMemindex() *memindex.Index {
-	b := memindex.Builder{Normalize: memindex.Fold, Workers: 8}
+	b := memindex.Builder{Options: memindex.Options{Normalize: memindex.Fold, Workers: 8}}
 	for _, n := range names() {
 		b.Add([]byte(n))
 	}
