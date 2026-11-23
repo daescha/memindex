@@ -21,8 +21,8 @@ type Options struct {
 	// BlockSize trades memory for speed: smaller blocks decode faster and compress worse.
 	BlockSize   int
 	Compression Compression
-	// LastKeys stores each block's last key, so a range end on a block boundary needs no decode.
-	LastKeys bool
+	// NoLastKeys drops each block's stored last key, which lets a range end on a block boundary skip a decode.
+	NoLastKeys bool
 }
 
 type Builder struct {
@@ -156,12 +156,12 @@ func init() {
 }
 
 func build(arenas *[256][]byte, lines [256]int, o Options) *Index {
-	w := writer{size: o.BlockSize, last: o.LastKeys}
+	w := writer{size: o.BlockSize, last: !o.NoLastKeys}
 	if w.size <= 0 {
 		w.size = DefaultBlockSize
 	}
 	var flags uint64
-	if o.LastKeys {
+	if !o.NoLastKeys {
 		flags |= flagLastKeys
 	}
 	if o.Compression >= None {

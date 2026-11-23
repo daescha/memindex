@@ -82,8 +82,8 @@ func TestSearchMatchesLinearScan(t *testing.T) {
 func TestOptions(t *testing.T) {
 	values := words(rand.New(rand.NewPCG(9, 10)), 3000)
 	for _, o := range []Options{
-		{BlockSize: 1}, {BlockSize: 7, LastKeys: true}, {Compression: None}, {Compression: None, LastKeys: true, BlockSize: 64},
-		{Compression: ZstdDefault}, {Compression: ZstdBetter, LastKeys: true}, {Compression: ZstdBest, BlockSize: 1024},
+		{BlockSize: 1, NoLastKeys: true}, {BlockSize: 7}, {Compression: None, NoLastKeys: true}, {Compression: None, BlockSize: 64},
+		{Compression: ZstdDefault, NoLastKeys: true}, {Compression: ZstdBetter}, {Compression: ZstdBest, BlockSize: 1024},
 	} {
 		t.Run(fmt.Sprintf("%+v", o), func(t *testing.T) {
 			o.Normalize = Fold
@@ -113,7 +113,7 @@ func FuzzSearch(f *testing.F) {
 	f.Fuzz(func(t *testing.T, seed uint64, prefix string, offset, limit int) {
 		r := rand.New(rand.NewPCG(seed, seed))
 		values := words(r, 1+r.IntN(2000))
-		b := Builder{Options: Options{Normalize: Fold, BlockSize: 1 + r.IntN(300), LastKeys: r.IntN(2) == 0, Compression: Compression(r.IntN(2) * int(None))}}
+		b := Builder{Options: Options{Normalize: Fold, BlockSize: 1 + r.IntN(300), NoLastKeys: r.IntN(2) == 0, Compression: Compression(r.IntN(2) * int(None))}}
 		for _, v := range values {
 			b.Add([]byte(v))
 		}

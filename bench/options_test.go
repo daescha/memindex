@@ -9,10 +9,10 @@ import (
 
 func BenchmarkOptions(b *testing.B) {
 	for _, o := range []memindex.Options{
+		{NoLastKeys: true},
 		{},
-		{LastKeys: true},
+		{BlockSize: 64, NoLastKeys: true},
 		{BlockSize: 64},
-		{BlockSize: 64, LastKeys: true},
 		{Compression: memindex.None, BlockSize: 64},
 		{Compression: memindex.ZstdBest},
 	} {
@@ -22,7 +22,7 @@ func BenchmarkOptions(b *testing.B) {
 			bl.Add([]byte(n))
 		}
 		x := bl.Build()
-		name := fmt.Sprintf("bs=%d/last=%t/c=%d", map[bool]int{true: 256, false: o.BlockSize}[o.BlockSize == 0], o.LastKeys, o.Compression)
+		name := fmt.Sprintf("bs=%d/last=%t/c=%d", map[bool]int{true: 256, false: o.BlockSize}[o.BlockSize == 0], !o.NoLastKeys, o.Compression)
 		for _, q := range []struct {
 			name     string
 			prefixes []string
