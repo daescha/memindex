@@ -61,6 +61,16 @@ Most remaining allocations are the 20 result strings.
 | plar/go-adaptive-radix-tree | linear | linear | any, unique keys |
 | cockroachdb/pebble | linear | linear | any bytes |
 
+Measured against vellum v1.2.1 on the same 1M names (`bench/`), with vellum storing key, value and a duplicate counter per FST key and the position as output:
+
+| | memindex | vellum |
+|---|---|---|
+| Memory per entry | 2.7 B | 13.2 B |
+| Build | 0.53 s | 2.6 s |
+| Search, offset 0 | 27 µs | 22 µs |
+| Search, offset 5000 | 28 µs | 2.8 ms |
+| Allocations per search | 23 | 169 |
+
 ## License
 
 Apache-2.0
