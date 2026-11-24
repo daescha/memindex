@@ -312,7 +312,7 @@ func (x *Index) MarshalBinary() ([]byte, error) {
 	return append(out, x.data...), nil
 }
 
-// UnmarshalBinary decodes an index and keeps a reference to data, so data may be memory-mapped.
+// UnmarshalBinary decodes an index and keeps a reference to data; it checks the header but trusts block contents.
 func (x *Index) UnmarshalBinary(data []byte) error {
 	if !bytes.HasPrefix(data, magic) {
 		return errors.New("memindex: bad magic")
@@ -320,7 +320,7 @@ func (x *Index) UnmarshalBinary(data []byte) error {
 	data = data[len(magic):]
 	next := func() int {
 		v, n := binary.Uvarint(data)
-		if n <= 0 {
+		if n <= 0 || v > 1<<48 {
 			data = nil
 			return 0
 		}
@@ -335,6 +335,14 @@ func (x *Index) UnmarshalBinary(data []byte) error {
 	}
 	if data == nil {
 		return errors.New("memindex: truncated header")
+	}
+	for i, b := range x.blocks {
+		if b.off >= len(data) || b.first >= x.n || i == 0 && b.first != 0 || i > 0 && (b.off <= x.blocks[i-1].off || b.first <= x.blocks[i-1].first) {
+			return fmt.Errorf("memindex: bad block %d", i)
+		}
+	}
+	if x.n > 0 && len(x.blocks) == 0 {
+		return errors.New("memindex: no blocks")
 	}
 	x.data = data
 	return nil

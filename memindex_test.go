@@ -120,6 +120,21 @@ func FuzzSearch(f *testing.F) {
 	})
 }
 
+func FuzzUnmarshal(f *testing.F) {
+	var b Builder
+	for i := range 600 {
+		b.Add(fmt.Appendf(nil, "k%04d", i))
+	}
+	data, _ := b.Build().MarshalBinary()
+	f.Add(data)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var x Index
+		if x.UnmarshalBinary(data) == nil && x.Len() < 0 {
+			t.Fatal("negative length")
+		}
+	})
+}
+
 func TestNilNormalizerKeepsKeys(t *testing.T) {
 	values := []string{"Beta", "alpha", "beta", "alp"}
 	var b Builder

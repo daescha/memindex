@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("MIDX200֧\xa7\xa7\xa7\xa7\xd6\xd6\xe4\x01")
