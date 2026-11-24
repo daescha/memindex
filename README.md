@@ -29,6 +29,13 @@ page, total, err := x.Search("mül", 40, 20)
 `Fold` lowercases, strips accents and ASCII punctuation, and transliterates like glibc `ASCII//TRANSLIT`.
 Pass any `func(dst, src []byte) []byte` as a normalizer, or nil to use values as keys.
 
+## Guarantees
+
+- An `Index` is read-only after `Build`, so any number of goroutines may search it at once.
+- A `Cursor` belongs to one goroutine.
+- `Search` returns the exact match total; `offset` and `limit` are clamped to the range.
+- `UnmarshalBinary` rejects a bad header with an error. It trusts block contents, so load only data you wrote.
+
 ## How it works
 
 | Step | Cost |
