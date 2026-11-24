@@ -1,6 +1,6 @@
 module github.com/daescha/memindex/bench
 
-go 1.27.4
+go 1.27
 
 require (
 	github.com/blevesearch/vellum v1.2.1

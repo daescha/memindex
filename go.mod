@@ -1,6 +1,6 @@
 module github.com/daescha/memindex
 
-go 1.27.4
+go 1.27
 
 require (
 	github.com/klauspost/compress v1.20.5
