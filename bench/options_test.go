@@ -30,7 +30,7 @@ func BenchmarkOptions(b *testing.B) {
 		}{{"broad", prefixes, 0}, {"narrow", narrow(), 0}, {"deep", prefixes, 5000}} {
 			b.Run(name+"/q="+q.name, func(b *testing.B) {
 				for i := 0; b.Loop(); i++ {
-					x.Search(q.prefixes[i%len(q.prefixes)], q.offset, 20)
+					_, _, _ = x.Search(q.prefixes[i%len(q.prefixes)], q.offset, 20)
 				}
 				b.ReportMetric(float64(x.Size())/float64(x.Len()), "bytes/entry")
 			})

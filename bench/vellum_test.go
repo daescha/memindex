@@ -31,7 +31,7 @@ var names = sync.OnceValue(func() []string {
 var prefixes = []string{"a", "be", "sch", "mann", "kaler", "zi", "o", "terhof", "deel", "wal"}
 
 func buildMemindex() *memindex.Index {
-	b := memindex.Builder{Options: memindex.Options{Normalize: memindex.Fold, Workers: 8}}
+	b := memindex.Builder{Normalize: memindex.Fold, Workers: 8}
 	for _, n := range names() {
 		b.Add([]byte(n))
 	}
@@ -153,7 +153,7 @@ func BenchmarkSearchNarrow(b *testing.B) {
 	b.Run("impl=memindex", func(b *testing.B) {
 		x, p := mi(), narrow()
 		for i := 0; b.Loop(); i++ {
-			x.Search(p[i%len(p)], 0, 20)
+			_, _, _ = x.Search(p[i%len(p)], 0, 20)
 		}
 	})
 	b.Run("impl=vellum", func(b *testing.B) {
@@ -169,7 +169,7 @@ func BenchmarkSearch(b *testing.B) {
 		b.Run("impl=memindex/offset="+map[int]string{0: "0", 5000: "5000"}[off], func(b *testing.B) {
 			x := mi()
 			for i := 0; b.Loop(); i++ {
-				x.Search(prefixes[i%len(prefixes)], off, 20)
+				_, _, _ = x.Search(prefixes[i%len(prefixes)], off, 20)
 			}
 			b.ReportMetric(float64(x.Size())/float64(x.Len()), "bytes/entry")
 		})

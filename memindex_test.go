@@ -1,7 +1,6 @@
 package memindex
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"math/rand/v2"
@@ -173,7 +172,7 @@ func TestLoadFileMatchesBuilder(t *testing.T) {
 	x, skipped, err := LoadFile(path, LoadOptions{
 		Normalize: Fold, Workers: 2,
 		Keep: func(l []byte) bool { return !bytes.ContainsAny(l, " \t") },
-		Progress: func(pass int, read, size int64) {
+		Progress: func(pass int, read, _ int64) {
 			mu.Lock()
 			defer mu.Unlock()
 			last[pass] = max(last[pass], read)
@@ -241,15 +240,13 @@ func BenchmarkSearchParallel(b *testing.B) {
 
 func BenchmarkLoadFile(b *testing.B) {
 	path := filepath.Join(b.TempDir(), "in.txt")
-	f, _ := os.Create(path)
-	w := bufio.NewWriter(f)
+	var buf bytes.Buffer
 	for c := benchIndex().Cursor(0); c.Next(); {
-		fmt.Fprintln(w, c.Value())
+		buf.WriteString(c.Value() + "\n")
 	}
-	if err := w.Flush(); err != nil {
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		b.Fatal(err)
 	}
-	f.Close()
 	for b.Loop() {
 		if _, _, err := LoadFile(path, LoadOptions{Normalize: Fold, Workers: 8}); err != nil {
 			b.Fatal(err)

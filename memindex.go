@@ -12,10 +12,13 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// DefaultBlockSize is the number of entries per block when Options.BlockSize is zero.
 const DefaultBlockSize = 256
 
+// Compression selects the zstd level for blocks, or None to store them raw.
 type Compression int
 
+// Compression levels, fastest first.
 const (
 	ZstdFastest Compression = iota
 	ZstdDefault
@@ -31,6 +34,7 @@ const (
 
 var decoder, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
 
+// Normalizer appends the search key for src to dst and returns it.
 type Normalizer func(dst, src []byte) []byte
 
 type block struct{ off, first int }
@@ -45,10 +49,13 @@ type Index struct {
 	flags     uint64
 }
 
+// Len returns the number of entries.
 func (x *Index) Len() int { return x.n }
 
+// Size returns the approximate memory held by the index in bytes.
 func (x *Index) Size() int { return len(x.data) + len(x.blocks)*16 }
 
+// Prefix returns the half-open position range [lo, hi) of entries whose key starts with the normalized prefix.
 func (x *Index) Prefix(prefix []byte) (lo, hi int, err error) {
 	lo, hi, c, err := x.prefix(prefix)
 	release(c)
@@ -93,6 +100,7 @@ func release(c *Cursor) {
 	}
 }
 
+// Search returns up to limit values after offset among the matches for prefix, plus the total match count.
 func (x *Index) Search(prefix string, offset, limit int) (values []string, total int, err error) {
 	lo, hi, c, err := x.prefix([]byte(prefix))
 	if err != nil || lo == hi {
@@ -127,6 +135,7 @@ func (x *Index) pooled(i int) *Cursor {
 	return x.seek(c, i)
 }
 
+// Cursor returns a cursor whose first Next moves to position i.
 func (x *Index) Cursor(i int) *Cursor { return x.seek(new(Cursor), i) }
 
 func (x *Index) seek(c *Cursor, i int) *Cursor {
@@ -213,6 +222,7 @@ func (x *Index) searchBlock(b int, pred func([]byte) bool) (int, *Cursor, error)
 	return i, nil, err
 }
 
+// Cursor iterates entries in order; it is not safe for concurrent use.
 type Cursor struct {
 	x         *Index
 	b, left   int
@@ -226,6 +236,7 @@ type Cursor struct {
 	err       error
 }
 
+// Next advances to the next entry and reports whether one exists.
 func (c *Cursor) Next() bool {
 	if c.held {
 		c.held = false
@@ -270,8 +281,10 @@ func (c *Cursor) Next() bool {
 	return true
 }
 
+// Key returns the current key; it is valid until the next call to Next.
 func (c *Cursor) Key() []byte { return c.key }
 
+// Value returns the current display value.
 func (c *Cursor) Value() string {
 	switch c.vtag {
 	case 0:
@@ -282,10 +295,12 @@ func (c *Cursor) Value() string {
 	return string(c.data[c.voff : c.voff+int(c.vtag-2)])
 }
 
+// Err returns the first error met while decoding a block.
 func (c *Cursor) Err() error { return c.err }
 
 var magic = []byte("MIDX2")
 
+// MarshalBinary encodes the index without its Normalizer.
 func (x *Index) MarshalBinary() ([]byte, error) {
 	out := append([]byte(nil), magic...)
 	out = binary.AppendUvarint(out, x.flags)

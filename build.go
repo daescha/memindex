@@ -15,6 +15,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// Options configures how an index is built.
 type Options struct {
 	Normalize Normalizer
 	Workers   int
@@ -25,6 +26,7 @@ type Options struct {
 	NoLastKeys bool
 }
 
+// Builder collects entries for Build; the zero value is ready to use.
 type Builder struct {
 	Options
 	arenas [256][]byte
@@ -32,23 +34,27 @@ type Builder struct {
 	key    []byte
 }
 
+// Add adds text as value under its normalized key.
 func (b *Builder) Add(text []byte) {
 	b.key = normalize(b.Normalize, b.key[:0], text)
 	b.AddPair(b.key, text)
 }
 
+// AddPair adds value under key as given, without normalizing.
 func (b *Builder) AddPair(key, value []byte) {
 	k := bucket(key)
 	b.arenas[k] = appendRecord(b.arenas[k], key, value)
 	b.lines[k]++
 }
 
+// Build sorts the entries into an index and resets the Builder.
 func (b *Builder) Build() *Index {
 	x := build(&b.arenas, b.lines, b.Options)
 	*b = Builder{Options: b.Options}
 	return x
 }
 
+// LoadOptions configures LoadFile; Keep filters lines when set.
 type LoadOptions struct {
 	Options
 	Keep func(line []byte) bool
@@ -293,7 +299,7 @@ func readLines(path string, workers int, report func(read, size int64), yield fu
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return err
